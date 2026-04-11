@@ -1,6 +1,6 @@
 """
-Streamlit Web Application for Visualizing AI Search Algorithms
-on Algerian Road Networks using OSMnx and Folium
+Enhanced Streamlit Web Application for Visualizing AI Search Algorithms
+Includes Algerian Road Network and Maze Exercise 3 Solver
 """
 
 import streamlit as st
@@ -9,355 +9,249 @@ import folium
 from folium import plugins
 from streamlit_folium import st_folium
 import time
-from search_algorithms import bfs, ucs, astar
+import networkx as nx
+from search_algorithms import bfs, ucs, astar, dfs
 
 # Page configuration
 st.set_page_config(
-    page_title="AI Search Algorithms - Algerian Road Network",
+    page_title="AI Search Algorithms Explorer",
     page_icon="🗺️",
     layout="wide"
 )
 
+# Custom CSS for better aesthetics
+st.markdown("""
+<style>
+    .main {
+        background-color: #f8f9fa;
+    }
+    .stButton>button {
+        border-radius: 8px;
+        transition: all 0.3s;
+    }
+    .stButton>button:hover {
+        transform: scale(1.05);
+        box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+    }
+    .metric-container {
+        padding: 20px;
+        border-radius: 12px;
+        background: white;
+        box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+    }
+</style>
+""", unsafe_allow_html=True)
+
 # Initialize session state
+if 'mode' not in st.session_state:
+    st.session_state.mode = "Road Network"
 if 'graph' not in st.session_state:
     st.session_state.graph = None
+if 'maze_graph' not in st.session_state:
+    st.session_state.maze_graph = None
 if 'start_node' not in st.session_state:
     st.session_state.start_node = None
 if 'goal_node' not in st.session_state:
     st.session_state.goal_node = None
-if 'start_coords' not in st.session_state:
-    st.session_state.start_coords = None
-if 'goal_coords' not in st.session_state:
-    st.session_state.goal_coords = None
 if 'path' not in st.session_state:
     st.session_state.path = None
-if 'map' not in st.session_state:
-    st.session_state.map = None
+if 'explored' not in st.session_state:
+    st.session_state.explored = []
 
-# Title
-st.title("🗺️ AI Search Algorithms on Algerian Road Networks")
-st.markdown("Visualize BFS, UCS, and A* algorithms on real road networks")
+# --- Maze Exercise 3 Data Init ---
+def init_maze():
+    G = nx.Graph()
+    nodes = ['A', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', 'B']
+    G.add_nodes_from(nodes)
+    edges = [
+        ('A', '1'), ('1', '2'), ('2', '3'), ('2', '4'), ('3', '5'), ('5', '6'), ('5', '7'),
+        ('6', '8'), ('7', '9'), ('4', '10'), ('4', '12'), ('10', '11'), ('12', '13'),
+        ('13', '14'), ('14', '17'), ('17', '18'), ('17', '20'), ('18', '19'), ('19', 'B'),
+        ('20', '21'), ('21', 'B')
+    ]
+    for u, v in edges:
+        G.add_edge(u, v, length=1.0)
+    
+    h_table = {
+        'A': 8, '1': 6, '2': 6, '3': 6, '4': 7, '5': 4,
+        '6': 12, '7': 7, '8': 15, '9': 18, '10': 6, '11': 8,
+        '12': 6, '13': 5, '14': 4, '15': 8, '16': 6, '17': 3,
+        '18': 5, '19': 5, '20': 2, '21': 1, 'B': 0
+    }
+    return G, h_table
 
-
-@st.cache_resource
-def load_graph(region):
-    """
-    Load and prepare OSMnx graph for the selected region
-    
-    Args:
-        region: String name of the region (e.g., "Algiers, Algeria")
-    
-    Returns:
-        G: NetworkX graph with edge lengths
-    """
-    G = ox.graph_from_place(region, network_type="drive")
-    G = ox.distance.add_edge_lengths(G)
-    return G
-
-
-def find_nearest_node(G, lon, lat):
-    """
-    Find the nearest node to given coordinates without requiring scipy/scikit-learn
-    Uses simple Euclidean distance calculation
-    
-    Args:
-        G: NetworkX graph
-        lon: Longitude coordinate
-        lat: Latitude coordinate
-    
-    Returns:
-        nearest_node: Node ID closest to the given coordinates
-    """
-    min_dist = float('inf')
-    nearest_node = None
-    
-    for node, data in G.nodes(data=True):
-        node_lon = data.get('x', 0)
-        node_lat = data.get('y', 0)
-        
-        # Calculate Euclidean distance
-        dist = ((node_lon - lon) ** 2 + (node_lat - lat) ** 2) ** 0.5
-        
-        if dist < min_dist:
-            min_dist = dist
-            nearest_node = node
-    
-    return nearest_node
-
-
-def reset_state():
-    """Reset all session state variables"""
-    st.session_state.start_node = None
-    st.session_state.goal_node = None
-    st.session_state.start_coords = None
-    st.session_state.goal_coords = None
-    st.session_state.path = None
-    st.session_state.map = None
-
-
-def create_map(G, start_node=None, goal_node=None, path=None):
-    """
-    Create Folium map with road network and route visualization
-    
-    Args:
-        G: NetworkX graph
-        start_node: Start node ID (optional)
-        goal_node: Goal node ID (optional)
-        path: List of node IDs representing the path (optional)
-    
-    Returns:
-        m: Folium map object
-    """
-    # Get graph center
-    if G.number_of_nodes() > 0:
-        nodes = list(G.nodes(data=True))
-        center_lat = sum(node[1].get('y', 0) for node in nodes) / len(nodes)
-        center_lon = sum(node[1].get('x', 0) for node in nodes) / len(nodes)
-    else:
-        center_lat, center_lon = 36.7538, 3.0588  # Default to Algiers
-    
-    # Create map
-    m = folium.Map(
-        location=[center_lat, center_lon],
-        zoom_start=12,
-        tiles='OpenStreetMap'
-    )
-    
-    # Add full road network (simplified visualization)
-    # For performance, we'll add nodes as markers only for start/goal
-    # The route will be drawn separately
-    
-    # Add start marker
-    if start_node is not None and start_node in G.nodes:
-        start_lat = G.nodes[start_node].get('y')
-        start_lon = G.nodes[start_node].get('x')
-        folium.Marker(
-            [start_lat, start_lon],
-            popup=f"Start Node: {start_node}",
-            icon=folium.Icon(color='green', icon='play', prefix='fa'),
-            tooltip="Start"
-        ).add_to(m)
-    
-    # Add goal marker
-    if goal_node is not None and goal_node in G.nodes:
-        goal_lat = G.nodes[goal_node].get('y')
-        goal_lon = G.nodes[goal_node].get('x')
-        folium.Marker(
-            [goal_lat, goal_lon],
-            popup=f"Goal Node: {goal_node}",
-            icon=folium.Icon(color='red', icon='flag', prefix='fa'),
-            tooltip="Goal"
-        ).add_to(m)
-    
-    # Add route if path exists
-    if path and len(path) > 1:
-        try:
-            route_map = ox.plot_route_folium(G, path, route_map=m, color='blue', weight=5)
-            m = route_map
-        except Exception as e:
-            st.warning(f"Could not plot route: {str(e)}")
-            # Fallback: draw route manually
-            route_coords = []
-            for node in path:
-                if node in G.nodes:
-                    lat = G.nodes[node].get('y')
-                    lon = G.nodes[node].get('x')
-                    if lat and lon:
-                        route_coords.append([lat, lon])
-            
-            if len(route_coords) > 1:
-                folium.PolyLine(
-                    route_coords,
-                    color='blue',
-                    weight=5,
-                    opacity=0.7,
-                    tooltip="Route"
-                ).add_to(m)
-    
-    return m
-
+# --- Main App Logic ---
+st.title("🤖 AI Search Algorithms Explorer")
+st.markdown("Visualize and compare search techniques on Road Networks and Maze problems.")
 
 # Sidebar for controls
 with st.sidebar:
-    st.header("⚙️ Controls")
+    st.header("⚙️ Configuration")
     
-    # Region selection
-    region_options = [
-        "Algiers, Algeria",
-        "Oran, Algeria",
-        "Constantine, Algeria",
-        "Béjaïa, Algeria"
-    ]
-    selected_region = st.selectbox(
-        "Select Region",
-        region_options,
-        index=0
-    )
-    
-    # Load graph button
-    if st.button("Load Road Network", type="primary"):
-        with st.spinner(f"Loading road network for {selected_region}..."):
-            try:
-                st.session_state.graph = load_graph(selected_region)
+    mode = st.radio("Select Mode", ["Road Network", "Maze Exercise 3"], index=0)
+    if mode != st.session_state.mode:
+        st.session_state.mode = mode
+        st.session_state.start_node = None
+        st.session_state.goal_node = None
+        st.session_state.path = None
+        st.rerun()
+
+    if mode == "Road Network":
+        region_options = ["Algiers, Algeria", "Oran, Algeria", "Constantine, Algeria"]
+        selected_region = st.selectbox("Select Region", region_options)
+        if st.button("Load Map", type="primary"):
+            with st.spinner(f"Loading {selected_region}..."):
+                G = ox.graph_from_place(selected_region, network_type="drive")
+                G = ox.distance.add_edge_lengths(G)
+                st.session_state.graph = G
                 st.session_state.start_node = None
                 st.session_state.goal_node = None
-                st.session_state.start_coords = None
-                st.session_state.goal_coords = None
-                st.session_state.path = None
-                st.success(f"Road network loaded! Nodes: {st.session_state.graph.number_of_nodes()}, Edges: {st.session_state.graph.number_of_edges()}")
-            except Exception as e:
-                st.error(f"Error loading graph: {str(e)}")
-    
-    st.divider()
-    
-    # Algorithm selection
-    algorithm = st.selectbox(
-        "Select Algorithm",
-        ["BFS", "UCS", "A*"],
-        index=1
-    )
-    
-    # Run search button
-    run_search = st.button("Run Search", type="primary", disabled=st.session_state.graph is None or st.session_state.start_node is None or st.session_state.goal_node is None)
-    
-    st.divider()
-    
-    # Reset button
-    if st.button("Reset", type="secondary"):
-        reset_state()
-        st.rerun()
-    
-    # Display current status
-    st.markdown("### Status")
-    if st.session_state.graph is None:
-        st.info("⚠️ Please load a road network")
-    elif st.session_state.start_node is None:
-        st.info("📍 Click on map to set start node")
-    elif st.session_state.goal_node is None:
-        st.info("📍 Click on map to set goal node")
+                st.success("Network loaded!")
     else:
-        st.success("✅ Ready to run search!")
+        st.info("Maze Exercise 3 Loaded")
+        if st.session_state.maze_graph is None:
+            G_maze, h_maze = init_maze()
+            st.session_state.maze_graph = G_maze
+            st.session_state.h_table_maze = h_maze
+            st.session_state.start_node = 'A'
+            st.session_state.goal_node = 'B'
 
-
-# Main content area
-if st.session_state.graph is not None:
-    G = st.session_state.graph
+    st.divider()
+    algorithm = st.selectbox("Algorithm", ["BFS", "DFS", "UCS", "A*"], index=3)
     
-    # Create map
-    m = create_map(
-        G,
-        st.session_state.start_node,
-        st.session_state.goal_node,
-        st.session_state.path
-    )
-    
-    # Display map and handle clicks
-    map_data = st_folium(
-        m,
-        width=None,
-        height=600,
-        returned_objects=["last_clicked"]
-    )
-    
-    # Handle map clicks
-    if map_data["last_clicked"] is not None:
-        click_lat = map_data["last_clicked"]["lat"]
-        click_lon = map_data["last_clicked"]["lng"]
-        
-        # Check if this is a new click (different from stored coordinates)
-        is_new_click = True
-        if st.session_state.start_coords is not None:
-            if abs(click_lat - st.session_state.start_coords[0]) < 0.0001 and abs(click_lon - st.session_state.start_coords[1]) < 0.0001:
-                is_new_click = False
-        if is_new_click and st.session_state.goal_coords is not None:
-            if abs(click_lat - st.session_state.goal_coords[0]) < 0.0001 and abs(click_lon - st.session_state.goal_coords[1]) < 0.0001:
-                is_new_click = False
-        
-        if is_new_click:
-            # Find nearest node using custom function (no scipy/scikit-learn needed)
-            nearest_node = find_nearest_node(G, click_lon, click_lat)
-            
-            if st.session_state.start_node is None:
-                st.session_state.start_node = nearest_node
-                st.session_state.start_coords = (click_lat, click_lon)
-                st.success(f"Start node set: {nearest_node}")
-                st.rerun()
-            elif st.session_state.goal_node is None:
-                if nearest_node != st.session_state.start_node:
-                    st.session_state.goal_node = nearest_node
-                    st.session_state.goal_coords = (click_lat, click_lon)
-                    st.success(f"Goal node set: {nearest_node}")
-                    st.rerun()
-                else:
-                    st.warning("Goal node cannot be the same as start node!")
-    
-    # Run search algorithm
-    if run_search and st.session_state.start_node is not None and st.session_state.goal_node is not None:
-        with st.spinner(f"Running {algorithm}..."):
+    if st.button("Run Search", type="primary", disabled=st.session_state.start_node is None):
+        with st.spinner(f"Calculating path using {algorithm}..."):
             start_time = time.time()
+            G_to_use = st.session_state.maze_graph if mode == "Maze Exercise 3" else st.session_state.graph
             
-            # Run selected algorithm
-            if algorithm == "BFS":
-                path, expanded_nodes, path_cost = bfs(G, st.session_state.start_node, st.session_state.goal_node)
-            elif algorithm == "UCS":
-                path, expanded_nodes, path_cost = ucs(G, st.session_state.start_node, st.session_state.goal_node)
-            elif algorithm == "A*":
-                path, expanded_nodes, path_cost = astar(G, st.session_state.start_node, st.session_state.goal_node)
-            
-            execution_time = time.time() - start_time
-            
-            # Store results
-            st.session_state.path = path
-            
-            # Display results
-            st.divider()
-            st.header("📊 Search Results")
-            
-            col1, col2, col3 = st.columns(3)
-            
-            with col1:
-                st.metric("Path Length", f"{path_cost:.2f} m" if path_cost != float('inf') else "No path found")
-            
-            with col2:
-                st.metric("Expanded Nodes", expanded_nodes)
-            
-            with col3:
-                st.metric("Execution Time", f"{execution_time*1000:.2f} ms")
-            
-            if path and len(path) > 0:
-                st.success(f"✅ Path found with {len(path)} nodes!")
-                # Rerun to update map with route
-                st.rerun()
+            if mode == "Maze Exercise 3":
+                start_n = st.session_state.start_node
+                goal_n = st.session_state.goal_node
+                if algorithm == "BFS":
+                    path, explored, cost = bfs(G_to_use, start_n, goal_n)
+                elif algorithm == "DFS":
+                    path, explored, cost = dfs(G_to_use, start_n, goal_n)
+                elif algorithm == "UCS":
+                    path, explored, cost = ucs(G_to_use, start_n, goal_n)
+                else: # A*
+                    path, explored, cost = astar(G_to_use, start_n, goal_n, h_table=st.session_state.h_table_maze)
             else:
-                st.error("❌ No path found between start and goal nodes")
+                if algorithm == "BFS":
+                    path, explored, cost = bfs(G_to_use, st.session_state.start_node, st.session_state.goal_node)
+                elif algorithm == "DFS":
+                    path, explored, cost = dfs(G_to_use, st.session_state.start_node, st.session_state.goal_node)
+                elif algorithm == "UCS":
+                    path, explored, cost = ucs(G_to_use, st.session_state.start_node, st.session_state.goal_node)
+                else: # A*
+                    path, explored, cost = astar(G_to_use, st.session_state.start_node, st.session_state.goal_node)
+            
+            st.session_state.path = path
+            st.session_state.explored = explored
+            st.session_state.path_cost = cost
+            st.session_state.exec_time = (time.time() - start_time) * 1000
+
+# --- MAIN DISPLAY AREA ---
+if mode == "Maze Exercise 3":
+    st.subheader("🏁 Maze Visual Simulation")
     
-    # Display graph statistics
-    with st.expander("📈 Graph Statistics"):
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            st.metric("Nodes", G.number_of_nodes())
-        with col2:
-            st.metric("Edges", G.number_of_edges())
-        with col3:
-            st.metric("Region", selected_region)
+    # Maze Grid Visualization using columns
+    # Layout from image trace
+    maze_layout = [
+        ['8', None, '9', None, '11', None, None, None, '18', '19', None , 'B'],
+        [' ', None, ' ', None, '10', '12', '13', None, ' ', None, None , ' '],
+        ['6', '5', '7', None, ' ',   None, '14', ' ', '17', None,  None , ' '],
+        [None, ' ', None, None, ' ', None,  ' ', None, ' ', None, None , ' '],
+        [None, '3', ' ', '2', '4',   None,  ' ', None, '20', ' ', ' ' , '21'],
+        [None, None, None, ' ', None, None, ' ', None, None, None, None , None],
+        ['A', ' ', ' ', '1', None,   None, '15', ' ', ' ', ' ',   ' ' , '16']
+    ]
+    
+    # Render Maze
+    for row_idx, row in enumerate(maze_layout):
+        cols = st.columns(len(row))
+        for col_idx, cell in enumerate(row):
+            if cell:
+                # Color code
+                style = "border: 2px solid #ddd; padding: 10px; text-align: center; border-radius: 8px;"
+                if cell == st.session_state.start_node:
+                    style += "background: #d4edda; border-color: #28a745;"
+                elif cell == st.session_state.goal_node:
+                    style += "background: #f8d7da; border-color: #dc3545;"
+                
+                if st.session_state.path and cell in st.session_state.path:
+                    style += "background: #cce5ff; border: 2px solid #007bff; font-weight: bold;"
+                elif st.session_state.explored and cell in st.session_state.explored:
+                    style += "background: #fff3cd;"
+                
+                cols[col_idx].markdown(f"<div style='{style}'>{cell}</div>", unsafe_allow_html=True)
+            else:
+                cols[col_idx].markdown("<div style='background: #343a40; height: 100%; min-height: 40px; border-radius: 4px;'></div>", unsafe_allow_html=True)
+    
+    st.markdown("### 🧬 Legend")
+    cols = st.columns(4)
+    cols[0].info("🟢 Start")
+    cols[1].error("🔴 Goal")
+    cols[2].warning("🟡 Explored")
+    cols[3].success("🔵 Optimal Path")
+
+elif st.session_state.graph:
+    G = st.session_state.graph
+    # Find center
+    nodes = list(G.nodes(data=True))
+    c_lat = sum(n[1].get('y',0) for n in nodes)/len(nodes)
+    c_lon = sum(n[1].get('x',0) for n in nodes)/len(nodes)
+    
+    m = folium.Map(location=[c_lat, c_lon], zoom_start=13)
+    
+    # Add Markers
+    if st.session_state.start_node:
+        lat, lon = G.nodes[st.session_state.start_node]['y'], G.nodes[st.session_state.start_node]['x']
+        folium.Marker([lat, lon], icon=folium.Icon(color='green')).add_to(m)
+    if st.session_state.goal_node:
+        lat, lon = G.nodes[st.session_state.goal_node]['y'], G.nodes[st.session_state.goal_node]['x']
+        folium.Marker([lat, lon], icon=folium.Icon(color='red')).add_to(m)
         
-        if st.session_state.start_node is not None:
-            st.info(f"Start Node: {st.session_state.start_node}")
-        if st.session_state.goal_node is not None:
-            st.info(f"Goal Node: {st.session_state.goal_node}")
-
-else:
-    # Initial state - show instructions
-    st.info("👈 Please select a region and click 'Load Road Network' to begin")
+    if st.session_state.path:
+        route_coords = [[G.nodes[node]['y'], G.nodes[node]['x']] for node in st.session_state.path]
+        folium.PolyLine(route_coords, color="blue", weight=5).add_to(m)
     
-    st.markdown("""
-    ### How to use:
-    1. **Select a region** from the dropdown (Algiers, Oran, or Constantine)
-    2. **Click "Load Road Network"** to download and load the road network
-    3. **Click on the map** to set the start node (green marker)
-    4. **Click again** to set the goal node (red marker)
-    5. **Select an algorithm** (BFS, UCS, or A*)
-    6. **Click "Run Search"** to visualize the path
-    7. **Use "Reset"** to clear selections and start over
-    """)
+    map_data = st_folium(m, height=500, width=1000)
+    
+    # Handle clicks
+    if map_data.get("last_clicked"):
+        # Simple nearest node logic
+        clat, clon = map_data["last_clicked"]["lat"], map_data["last_clicked"]["lng"]
+        # Find nearest
+        best_node, best_dist = None, float('inf')
+        for node, data in G.nodes(data=True):
+            d = ((data['x']-clon)**2 + (data['y']-clat)**2)**0.5
+            if d < best_dist:
+                best_dist, best_node = d, node
+        
+        if st.session_state.start_node is None:
+            st.session_state.start_node = best_node
+            st.rerun()
+        elif st.session_state.goal_node is None:
+            st.session_state.goal_node = best_node
+            st.rerun()
 
+# Results Metrics
+if st.session_state.path is not None:
+    st.divider()
+    st.header("📊 Performance Metrics")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Path Cost", f"{st.session_state.path_cost:.2f}")
+    m2.metric("Nodes Explored", len(st.session_state.explored))
+    m3.metric("Nodes in Path", len(st.session_state.path))
+    m4.metric("Exec Time", f"{st.session_state.exec_time:.2f} ms")
+    
+    with st.expander("📝 Solution Path"):
+        st.write(" → ".join(map(str, st.session_state.path)))
+    with st.expander("🔍 Explored Nodes Order"):
+        st.write(" → ".join(map(str, st.session_state.explored)))
+
+# Instructions
+if not st.session_state.graph and mode == "Road Network":
+    st.info("👈 Use the sidebar to load a road network map.")
+elif mode == "Maze Exercise 3" and st.session_state.path is None:
+    st.info("👈 Select an algorithm and click 'Run Search' to see the robot's solution for the maze.")
